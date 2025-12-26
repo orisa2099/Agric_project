@@ -1,0 +1,135 @@
+version: "3.8"
+
+services:
+  postgres_airflow:
+    image: postgres:15
+    container_name: airflow_postgres
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    volumes:
+      - airflow_pgdata:/var/lib/postgresql/data
+    networks:
+      - airflow_net
+      - infra_net
+
+  redis:
+    image: redis:7
+    container_name: airflow_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - airflow_net
+      - infra_net
+
+  airflow-init:
+    image: apache/airflow:2.6.3
+    container_name: airflow_init
+    depends_on:
+      - postgres_airflow
+      - redis
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
+      - AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres_airflow/airflow
+      - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/0
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://airflow:airflow@postgres_airflow/airflow
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+    entrypoint: >
+      /bin/bash -c "
+      airflow db upgrade &&
+      airflow users create --username admin --firstname Admin --lastname User --role Admin --email admin@example.com --password admin || true
+      "
+    networks:
+      - airflow_net
+      - infra_net
+
+  airflow-web:
+    image: apache/airflow:2.6.3
+    container_name: airflow_web
+    depends_on:
+      - airflow-init
+      - postgres_airflow
+      - redis
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
+      - AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres_airflow/airflow
+      - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/0
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://airflow:airflow@postgres_airflow/airflow
+      - _PIP_ADDITIONAL_REQUIREMENTS=kafka-python pandas numpy
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ../../src:/opt/airflow/src:ro
+      - ./logs:/opt/airflow/logs
+      - ./airflow_config:/opt/airflow/airflow_config
+    ports:
+      - "8085:8080"
+    command: webserver
+    networks:
+      - airflow_net
+      - infra_net
+
+  airflow-scheduler:
+    image: apache/airflow:2.6.3
+    container_name: airflow_scheduler
+    depends_on:
+      - airflow-web
+      - postgres_airflow
+      - redis
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
+      - AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres_airflow/airflow
+      - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/0
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://airflow:airflow@postgres_airflow/airflow
+      - _PIP_ADDITIONAL_REQUIREMENTS=kafka-python pandas numpy
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ../../src:/opt/airflow/src:ro
+      - ./logs:/opt/airflow/logs
+      - ./airflow_config:/opt/airflow/airflow_config
+    command: scheduler
+    networks:
+      - airflow_net
+      - infra_net
+
+
+  airflow-worker:
+    image: apache/airflow:2.6.3
+    container_name: airflow_worker
+    depends_on:
+      - airflow-scheduler
+      - postgres_airflow
+      - redis
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
+      - AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres_airflow/airflow
+      - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/0
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://airflow:airflow@postgres_airflow/airflow
+      # REQUIRED FOR LOGS TO WORK
+      - AIRFLOW__WEBSERVER__WORKER_LOG_SERVER_PORT=8793
+      - AIRFLOW__LOGGING__BASE_LOG_FOLDER=/opt/airflow/logs
+      - _PIP_ADDITIONAL_REQUIREMENTS=kafka-python pandas numpy
+    volumes:
+      # Correct mapping: DAGs → dags folder
+      - ./dags:/opt/airflow/dags
+      # Your src folder for python imports
+      - ../../src:/opt/airflow/src:ro
+      # REQUIRED: share logs between ALL components
+      - ./logs:/opt/airflow/logs
+    ports:
+      # Expose worker log server
+      - "8793:8793"
+    command: celery worker
+    networks:
+      - airflow_net
+      - infra_net
+
+
+volumes:
+  airflow_pgdata:
+
+networks:
+  airflow_net:
+    driver: bridge
+  infra_net:
+    external: true
